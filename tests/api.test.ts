@@ -73,7 +73,7 @@ describe('api handler', () => {
     await api(req, res)
     expect(state.status).toBe(200)
     expect(JSON.parse(state.body).ok).toBe(true)
-    expect(JSON.parse(state.body).version).toBe('0.12.0')
+    expect(JSON.parse(state.body).version).toBe('1.0.0')
   })
 
   it('describes the API at the root', async () => {
@@ -83,7 +83,8 @@ describe('api handler', () => {
     expect(state.status).toBe(200)
     const body = JSON.parse(state.body) as { name: string; endpoints: unknown[] }
     expect(body.name).toBe('growth-documentary')
-    expect(body.endpoints).toHaveLength(12)
+    expect(body.endpoints).toHaveLength(13)
+    expect(body.endpoints).toContainEqual(expect.objectContaining({ path: '/api/compare?urls=' }))
     expect(body.endpoints).toContainEqual(expect.objectContaining({ path: '/api/sitegraph?url=' }))
     expect(body.endpoints).toContainEqual(expect.objectContaining({ path: '/api/signals?url=' }))
   })

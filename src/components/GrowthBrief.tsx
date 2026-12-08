@@ -1,5 +1,6 @@
 import { ArrowDownRight, ArrowUpRight, ArrowRight, Loader2 } from 'lucide-react'
 import type { GrowthBrief } from '../../shared/growthBrief'
+import { PackagingSnapshotStrip } from '@/components/PackagingCard'
 
 type CoverageLevel = 'multi-source' | 'limited' | 'thin'
 
@@ -38,7 +39,10 @@ export function GrowthBriefPanel({
   canCopy = false,
 }: Props) {
   const changed = Boolean(
-    brief.headline?.changed || brief.price?.changed || brief.counts.pageChanges > 0,
+    brief.headline?.changed ||
+      brief.price?.changed ||
+      brief.counts.pageChanges > 0 ||
+      brief.packaging.shifts > 0,
   )
   const pageLabel = pending
     ? 'reading'
@@ -59,12 +63,13 @@ export function GrowthBriefPanel({
     `${brief.counts.publicSignals} Hacker News links`,
     'Hacker News unread',
   )
+  const releasesRead = Boolean(brief.lanes.feeds || brief.lanes.releases)
   const releaseLabel = lane(
-    brief.lanes.feeds,
+    releasesRead,
     pending,
     failed,
-    `${brief.counts.releases} release entries`,
-    'release feed unread',
+    `${brief.counts.releases} release ${brief.counts.releases === 1 ? 'entry' : 'entries'}`,
+    'releases & feeds unread',
   )
 
   return (
@@ -123,7 +128,7 @@ export function GrowthBriefPanel({
               <dd>{signalLabel}</dd>
             </div>
             <div>
-              <dt>Release feed</dt>
+              <dt>Product velocity</dt>
               <dd>{releaseLabel}</dd>
             </div>
           </dl>
@@ -145,7 +150,8 @@ export function GrowthBriefPanel({
           <p className="growth-brief-total">
             {brief.counts.events} dated observations · {brief.counts.pageChanges} page edits ·{' '}
             {brief.counts.siteAdditions.toLocaleString()} sitemap-dated pages in{' '}
-            {brief.counts.siteMonths} months · {brief.counts.publicSignals} HN links
+            {brief.counts.siteMonths} months · {brief.counts.publicSignals} HN links ·{' '}
+            {brief.counts.releases} releases
           </p>
           <p className="growth-brief-note">
             Public evidence is not revenue, traffic, conversion or cause. A missing lane is unread,
@@ -153,6 +159,13 @@ export function GrowthBriefPanel({
           </p>
         </aside>
       </div>
+
+      {brief.packaging.latest && (
+        <PackagingSnapshotStrip
+          packaging={brief.packaging.latest}
+          shifts={brief.packaging.shifts}
+        />
+      )}
 
       <div className="growth-brief-actions">
         <a href="#growth-events">

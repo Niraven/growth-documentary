@@ -23,7 +23,29 @@ const TYPE_LABEL: Record<string, string> = {
   other: 'Other',
 }
 
-export function SourceContextPanel({ domain, path }: { domain: string; path: string }) {
+const RELATED_TYPES = ['pricing', 'changelog', 'compare', 'docs'] as const
+
+const formatShortDate = (iso: string | null): string => {
+  if (!iso) return ''
+  const parsed = Date.parse(iso)
+  if (Number.isNaN(parsed)) return iso.slice(0, 10)
+  return new Date(parsed).toLocaleDateString('en-US', {
+    month: 'short',
+    day: 'numeric',
+    year: 'numeric',
+    timeZone: 'UTC',
+  })
+}
+
+export function SourceContextPanel({
+  domain,
+  path,
+  onSelectUrl,
+}: {
+  domain: string
+  path: string
+  onSelectUrl?: (url: string) => void
+}) {
   const [state, setState] = useState<ContextState>({
     graph: null,
     signals: null,
@@ -70,6 +92,16 @@ export function SourceContextPanel({ domain, path }: { domain: string; path: str
         .filter(([, count]) => count > 0)
         .sort(([, a], [, b]) => b - a)
     : []
+
+  // Pick up to one representative related page per key surface type for 1-click multi-page jump
+  const relatedPages = graph
+    ? RELATED_TYPES.map((type) => {
+        const match = graph.pages.find((page) => page.type === type)
+        if (!match) return null
+        return { type, label: TYPE_LABEL[type] ?? type, url: match.url }
+      }).filter((item): item is { type: (typeof RELATED_TYPES)[number]; label: string; url: string } => item !== null)
+    : []
+
   const jobs = signals?.jobs
   const jobsLabel = !jobs
     ? state.signalsFailed
@@ -80,6 +112,18 @@ export function SourceContextPanel({ domain, path }: { domain: string; path: str
       : jobs.status === 'empty'
         ? 'not detected'
         : 'unread'
+
+  const releases = signals?.releases
+  const releasesBadge: { label: string; variant: 'good' | 'outline' | 'warn' } = !releases
+    ? state.signalsFailed
+      ? { label: 'unread', variant: 'warn' }
+      : { label: 'reading', variant: 'outline' }
+    : releases.status === 'read'
+      ? { label: `read · ${releases.entries.length}`, variant: 'good' }
+      : releases.status === 'empty'
+        ? { label: 'no rows', variant: 'outline' }
+        : { label: 'unread', variant: 'warn' }
+
   const feedLabel = !signals?.feeds
     ? state.signalsFailed
       ? 'unread'
@@ -94,13 +138,14 @@ export function SourceContextPanel({ domain, path }: { domain: string; path: str
     <section id="context" tabIndex={-1} aria-labelledby="context-title" className="report-section">
       <div className="flex flex-wrap items-end justify-between gap-3">
         <div>
-          <span className="metadata">Public surface & current signals</span>
+          <span className="metadata">Public surface &amp; current signals</span>
           <h2 id="context-title">More context, still sourced</h2>
         </div>
         <Badge variant="outline">current snapshot</Badge>
       </div>
 
-      <div className="mt-4 grid gap-4 lg:grid-cols-2">
+      <div className="mt-4 grid gap-4 lg:grid-cols-3">
+        {/* 1. Site Surface + 1-click Related Pages */}
         <article className="rounded-xl border border-border bg-card p-4">
           <div className="flex items-center justify-between gap-3">
             <h3 className="text-[13px] font-medium">Site surface</h3>
@@ -132,6 +177,32 @@ export function SourceContextPanel({ domain, path }: { domain: string; path: str
                   {graph.notes[0]}
                 </p>
               )}
+
+              {relatedPages.length > 0 && (
+                <div className="mt-3 border-t border-dashed border-border pt-2.5">
+                  <span className="block font-mono text-[9.5px] uppercase tracking-[0.12em] text-muted-foreground">
+                    Jump to related page timeline
+                  </span>
+                  <div className="mt-2 flex flex-wrap gap-1.5">
+                    {relatedPages.map((page) => (
+                      <a
+                        key={page.type}
+                        href={`?url=${encodeURIComponent(page.url)}`}
+                        onClick={(event) => {
+                          if (!onSelectUrl) return
+                          event.preventDefault()
+                          onSelectUrl(page.url)
+                        }}
+                        className="related-page-pill"
+                      >
+                        {page.label}
+                        <ArrowUpRight className="size-3" aria-hidden="true" />
+                      </a>
+                    ))}
+                  </div>
+                </div>
+              )}
+
               <div className="mt-2 flex flex-wrap gap-3">
                 {graph.sitemapUrl && (
                   <a
@@ -158,6 +229,85 @@ export function SourceContextPanel({ domain, path }: { domain: string; path: str
           )}
         </article>
 
+        {/* 2. Product Velocity (GitHub Releases + Changelog Feed) */}
+        <article className="rounded-xl border border-border bg-card p-4" data-testid="releases-card">
+          <div className="flex items-center justify-between gap-3">
+            <h3 className="text-[13px] font-medium">Product velocity (Releases)</h3>
+            <Badge variant={releasesBadge.variant}>{releasesBadge.label}</Badge>
+          </div>
+          {!releases ? (
+            <p className="mt-2 text-[12px] leading-relaxed text-muted-foreground">
+              {state.signalsFailed
+                ? 'Could not read GitHub releases or a public changelog feed. This lane is unread, not zero.'
+                : 'Checking public GitHub Releases Atom and changelog feeds.'}
+            </p>
+          ) : releases.status !== 'read' ? (
+            <p className="mt-2 text-[12px] leading-relaxed text-muted-foreground">{releases.note}</p>
+          ) : (
+            <>
+              <p className="mt-2 text-[12px] leading-relaxed text-muted-foreground">
+                {releases.provider === 'mixed'
+                  ? 'GitHub Releases + Changelog feed'
+                  : releases.provider ?? 'Public release feed'}{' '}
+                · {releases.entries.length} observed release
+                {releases.entries.length === 1 ? '' : 's'}.
+              </p>
+              <ul className="mt-3 space-y-2">
+                {releases.entries.slice(0, 5).map((entry) => (
+                  <li key={entry.url} className="border-t border-dashed border-border/80 pt-2 first:border-0 first:pt-0">
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      {entry.tag ? (
+                        <Badge variant="secondary">{entry.tag}</Badge>
+                      ) : (
+                        <Badge variant="outline">{entry.provider}</Badge>
+                      )}
+                      {entry.publishedAt && (
+                        <time className="font-mono text-[10px] text-muted-foreground">
+                          {formatShortDate(entry.publishedAt)}
+                        </time>
+                      )}
+                    </div>
+                    <a
+                      href={entry.url}
+                      target="_blank"
+                      rel="noreferrer"
+                      className="mt-1 inline-flex min-h-11 items-center gap-1 text-[12px] leading-snug text-foreground underline decoration-border underline-offset-4 hover:decoration-foreground"
+                    >
+                      {entry.title}
+                      <ArrowUpRight className="size-3 shrink-0" aria-hidden="true" />
+                    </a>
+                  </li>
+                ))}
+              </ul>
+              {(releases.repoUrl || releases.feedUrl) && (
+                <div className="mt-2 flex flex-wrap gap-3 border-t border-border pt-2">
+                  {releases.repoUrl && (
+                    <a
+                      href={releases.repoUrl}
+                      target="_blank"
+                      rel="noreferrer"
+                      className="inline-flex min-h-11 items-center gap-1 text-[11px] text-muted-foreground underline decoration-border underline-offset-4 hover:text-foreground"
+                    >
+                      GitHub repo <ArrowUpRight className="size-3" />
+                    </a>
+                  )}
+                  {releases.feedUrl && (
+                    <a
+                      href={releases.feedUrl}
+                      target="_blank"
+                      rel="noreferrer"
+                      className="inline-flex min-h-11 items-center gap-1 text-[11px] text-muted-foreground underline decoration-border underline-offset-4 hover:text-foreground"
+                    >
+                      Release feed <ArrowUpRight className="size-3" />
+                    </a>
+                  )}
+                </div>
+              )}
+            </>
+          )}
+        </article>
+
+        {/* 3. Hiring Snapshot */}
         <article className="rounded-xl border border-border bg-card p-4">
           <div className="flex items-center justify-between gap-3">
             <h3 className="text-[13px] font-medium">Hiring snapshot</h3>
@@ -200,15 +350,16 @@ export function SourceContextPanel({ domain, path }: { domain: string; path: str
           )}
           {signals?.feeds && (
             <p className="mt-3 border-t border-border pt-2 font-mono text-[10px] uppercase tracking-[0.1em] text-muted-foreground">
-              Release feed: {feedLabel}
+              Blog / RSS feed: {feedLabel}
             </p>
           )}
         </article>
       </div>
 
       <p className="mt-3 text-[11px] leading-relaxed text-muted-foreground">
-        The site graph is a bounded same-origin read, not a full crawl. The hiring card is a current
-        public snapshot, not a historical series. Neither is a growth metric.
+        The site graph is a bounded same-origin read, not a full crawl. Product velocity reads
+        linked public GitHub Releases Atom or changelog feeds only. The hiring card is a current
+        public snapshot, not a historical series. None is a growth metric.
       </p>
     </section>
   )

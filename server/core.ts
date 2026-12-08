@@ -5,6 +5,7 @@
 
 import { parse } from 'parse5'
 
+import { diffPackaging, formatPackagingSummary } from '../shared/packaging.js'
 import type { Capture, Change, ChangeField, Coverage, Timeline } from '../shared/timeline.js'
 import {
   ArchiveClient,
@@ -13,6 +14,7 @@ import {
   snapshotUrl,
   type FetchLike,
 } from './archive.js'
+import { extractPackaging } from './packaging.js'
 
 export { TimelineError }
 export type { Capture, Change, ChangeField, FetchLike, Timeline }
@@ -159,6 +161,7 @@ export function extractCapture(html: string, ts: string, archiveUrl: string): Ca
     label: labelFor(ts),
     ...readVisibleFields(html),
     url: archiveUrl,
+    packaging: extractPackaging(html, archiveUrl),
   }
 }
 
@@ -294,6 +297,18 @@ export function diffCaptures(captures: Capture[]): Change[] {
         before: sortPrices(previous.prices).join(', '),
         after: sortPrices(capture.prices).join(', '),
         url: capture.url,
+      })
+    }
+    const packagingDiff = diffPackaging(previous.packaging, capture.packaging)
+    if (packagingDiff.changed && previous.packaging && capture.packaging) {
+      changes.push({
+        ts: capture.ts,
+        label: capture.label,
+        field: 'packaging',
+        before: formatPackagingSummary(previous.packaging),
+        after: formatPackagingSummary(capture.packaging),
+        url: capture.url,
+        packagingDiff: packagingDiff.items,
       })
     }
   })

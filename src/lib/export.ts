@@ -46,6 +46,10 @@ export function reportJson(report: Timeline): string {
 
 export function downloadFile(filename: string, mime: string, content: string): void {
   const blob = new Blob([content], { type: `${mime};charset=utf-8` })
+  downloadBlob(filename, blob)
+}
+
+export function downloadBlob(filename: string, blob: Blob): void {
   const href = URL.createObjectURL(blob)
   const anchor = document.createElement('a')
   anchor.href = href
@@ -54,4 +58,20 @@ export function downloadFile(filename: string, mime: string, content: string): v
   anchor.click()
   anchor.remove()
   window.setTimeout(() => URL.revokeObjectURL(href), 0)
+}
+
+export function battleSlug(targets: string[]): string {
+  const raw = targets
+    .map((t) =>
+      t
+        .replace(/^https?:\/\//i, '')
+        .replace(/^www\./i, '')
+        .replace(/[^a-z0-9]+/gi, '-')
+        .replace(/^-+|-+$/g, '')
+        .slice(0, 24),
+    )
+    .filter(Boolean)
+    .join('-vs-')
+    .slice(0, 72)
+  return raw || 'category-battle'
 }

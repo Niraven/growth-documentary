@@ -6,6 +6,14 @@
  * them.
  */
 
+import {
+  diffPackaging,
+  isPackagingDiffItem,
+  isPackagingSignals,
+  type PackagingDiffItem,
+  type PackagingSignals,
+} from './packaging.js'
+
 export type Capture = {
   ts: string
   label: string
@@ -13,9 +21,11 @@ export type Capture = {
   h1: string
   prices: string[]
   url: string
+  /** Optional for backward compatibility with v0.12 frozen saved reports. */
+  packaging?: PackagingSignals
 }
 
-export type ChangeField = 'title' | 'headline' | 'price' | 'first capture'
+export type ChangeField = 'title' | 'headline' | 'price' | 'packaging' | 'first capture'
 
 export type Change = {
   ts: string
@@ -24,6 +34,8 @@ export type Change = {
   before: string
   after: string
   url: string
+  /** Present when field === 'packaging'; carries structured verbatim DOM receipts. */
+  packagingDiff?: PackagingDiffItem[]
 }
 
 /** How the sampled captures cover the period being reported. */
@@ -82,6 +94,7 @@ const FIELDS: ReadonlySet<string> = new Set<ChangeField>([
   'title',
   'headline',
   'price',
+  'packaging',
   'first capture',
 ])
 
@@ -108,7 +121,8 @@ const isCapture = (value: unknown): value is Capture =>
   typeof value.h1 === 'string' &&
   typeof value.url === 'string' &&
   Array.isArray(value.prices) &&
-  value.prices.every((price) => typeof price === 'string')
+  value.prices.every((price) => typeof price === 'string') &&
+  (value.packaging === undefined || isPackagingSignals(value.packaging))
 
 const isChange = (value: unknown): value is Change =>
   isRecord(value) &&
@@ -118,7 +132,9 @@ const isChange = (value: unknown): value is Change =>
   FIELDS.has(value.field) &&
   typeof value.before === 'string' &&
   typeof value.after === 'string' &&
-  typeof value.url === 'string'
+  typeof value.url === 'string' &&
+  (value.packagingDiff === undefined ||
+    (Array.isArray(value.packagingDiff) && value.packagingDiff.every(isPackagingDiffItem)))
 
 const isCoverage = (value: unknown): value is Coverage =>
   isRecord(value) &&
@@ -240,6 +256,7 @@ export type LiveCheck = {
   prices: string[]
   /** Always `allowed`: the request is made only after robots.txt permits it. */
   robots: 'allowed'
+  packaging?: PackagingSignals
 }
 
 export function isLiveCheck(value: unknown): value is LiveCheck {
@@ -253,7 +270,8 @@ export function isLiveCheck(value: unknown): value is LiveCheck {
     typeof value.h1 === 'string' &&
     Array.isArray(value.prices) &&
     value.prices.every((price) => typeof price === 'string') &&
-    value.robots === 'allowed'
+    value.robots === 'allowed' &&
+    (value.packaging === undefined || isPackagingSignals(value.packaging))
   )
 }
 
@@ -263,8 +281,8 @@ export function isLiveCheck(value: unknown): value is LiveCheck {
  * reorder is not a change.
  */
 export function compareSnapshot(
-  previous: { title: string; h1: string; prices: string[] },
-  next: { title: string; h1: string; prices: string[] },
+  previous: { title: string; h1: string; prices: string[]; packaging?: PackagingSignals },
+  next: { title: string; h1: string; prices: string[]; packaging?: PackagingSignals },
 ): ChangeField[] {
   const fields: ChangeField[] = []
   if (previous.title && next.title && previous.title !== next.title) fields.push('title')
@@ -275,6 +293,9 @@ export function compareSnapshot(
     sortedUnique(previous.prices) !== sortedUnique(next.prices)
   ) {
     fields.push('price')
+  }
+  if (diffPackaging(previous.packaging, next.packaging).changed) {
+    fields.push('packaging')
   }
   return fields
 }

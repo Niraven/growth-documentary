@@ -5,6 +5,8 @@ import { buildSiteGraph, type SiteGraphOptions } from './sitegraph.js'
 import { buildSources } from './sources.js'
 import { buildFeedSignals } from './feeds.js'
 import { buildJobsSignal } from './jobs.js'
+import { buildReleasesSignal } from './releases.js'
+import { buildCompareReport, parseCompareUrls } from './compare.js'
 import type { SignalOptions } from './signal-http.js'
 import { fetchLive, type LiveOptions } from './live.js'
 import { ReportStore, defaultReportFile } from './store.js'
@@ -20,6 +22,8 @@ export type ApiOptions = BuildOptions & {
   sourceRateLimit?: number
   /** Combined growth-timeline builds allowed per client per minute. */
   growthRateLimit?: number
+  /** Side-by-side comparisons allowed per client per minute. */
+  compareRateLimit?: number
   /** Live page checks allowed per client per minute. */
   liveRateLimit?: number
   /** Saves allowed per client per minute. */
@@ -48,9 +52,9 @@ export type ApiOptions = BuildOptions & {
 
 type CacheEntry = { at: number; payload: string }
 type Bucket = { count: number; reset: number }
-type Scope = 'report' | 'site' | 'sources' | 'growth' | 'live' | 'save'
+type Scope = 'report' | 'site' | 'sources' | 'growth' | 'compare' | 'live' | 'save'
 
-const VERSION = '0.12.0'
+const VERSION = '1.0.0'
 const SAVED_ID = /^[A-Za-z0-9_-]{6,24}$/
 
 function send(res: ServerResponse, status: number, body: unknown, headers: Record<string, string> = {}) {
@@ -91,6 +95,7 @@ export function createApi(options: ApiOptions = {}) {
     siteRateLimit = 20,
     sourceRateLimit = 6,
     growthRateLimit = 4,
+    compareRateLimit = 3,
     liveRateLimit = 4,
     saveRateLimit = 6,
     cacheSize = 100,
@@ -119,7 +124,9 @@ export function createApi(options: ApiOptions = {}) {
           ? sourceRateLimit
           : scope === 'growth'
             ? growthRateLimit
-            : scope === 'live'
+            : scope === 'compare'
+              ? compareRateLimit
+              : scope === 'live'
             ? liveRateLimit
             : scope === 'save'
               ? saveRateLimit
@@ -213,10 +220,11 @@ export function createApi(options: ApiOptions = {}) {
         endpoints: [
           { method: 'GET', path: '/api/timeline?url=', purpose: 'dated archive timeline' },
           { method: 'GET', path: '/api/growth?url=', purpose: 'merged public growth timeline' },
+          { method: 'GET', path: '/api/compare?urls=', purpose: 'side-by-side comparison of 2–3 public timelines' },
           { method: 'GET', path: '/api/site?url=', purpose: 'archived sitemap size' },
           { method: 'GET', path: '/api/sitegraph?url=', purpose: 'bounded public site graph' },
           { method: 'GET', path: '/api/sources?url=', purpose: 'public discussion and second archive lanes' },
-          { method: 'GET', path: '/api/signals?url=', purpose: 'public feed and job-board signals' },
+          { method: 'GET', path: '/api/signals?url=', purpose: 'public feed, release, and job-board signals' },
           { method: 'GET', path: '/api/live?url=', purpose: 'opt-in current page read' },
           { method: 'GET', path: '/api/reports', purpose: 'saved report summaries' },
           { method: 'POST', path: '/api/reports', purpose: 'freeze a report' },
@@ -234,6 +242,70 @@ export function createApi(options: ApiOptions = {}) {
         return
       }
       send(res, 200, { ok: true, version: VERSION, uptime: Math.round(process.uptime()) })
+      return
+    }
+
+    if (route === '/compare') {
+      if (method !== 'GET' && method !== 'HEAD') {
+        send(res, 405, { error: 'GET only' }, { allow: 'GET, HEAD' })
+        return
+      }
+
+      const rawUrlsParam = url.searchParams.get('urls')
+      const rawList = rawUrlsParam
+        ? rawUrlsParam.split(',')
+        : url.searchParams.getAll('url')
+
+      let parsed
+      try {
+        parsed = parseCompareUrls(rawList)
+      } catch (error) {
+        handleError(res, error)
+        return
+      }
+
+      const client = req.socket.remoteAddress ?? 'unknown'
+      if (limited(client, 'compare')) {
+        send(
+          res,
+          429,
+          { error: 'Too many comparisons from this client. Wait a minute.' },
+          { 'retry-after': '60' },
+        )
+        return
+      }
+
+      const cacheKey = `compare:${parsed
+        .map((entry) => entry.url.href)
+        .sort()
+        .join('|')}`
+      const hit = cachedJson(sourceCache, cacheKey, sourceCacheTtlMs)
+      if (hit) {
+        res.setHeader('x-cache', 'hit')
+        send(res, 200, JSON.parse(hit), { 'cache-control': 'public, max-age=300' })
+        return
+      }
+
+      try {
+        const response = await buildCompareReport(
+          parsed.map((entry) => entry.input),
+          {
+            resolveTimeline: async (t) => (await resolveTimeline(t)).timeline,
+            buildOptions,
+            signals,
+          },
+        )
+        const allOk = response.targets.every((t) => t.status === 'ok')
+        if (allOk) {
+          remember(sourceCache, cacheKey, JSON.stringify(response), cacheSize)
+        }
+        res.setHeader('x-cache', 'miss')
+        send(res, 200, response, {
+          'cache-control': allOk ? 'public, max-age=300' : 'no-store',
+        })
+      } catch (error) {
+        handleError(res, error)
+      }
       return
     }
 
@@ -273,7 +345,7 @@ export function createApi(options: ApiOptions = {}) {
         }
         try {
           const { timeline } = await resolveTimeline(target)
-          const [site, sources, feeds] = await Promise.all([
+          const [site, sources, feeds, releases] = await Promise.all([
             buildSiteInfo(target, {
               fetchImpl: buildOptions.fetchImpl,
               timeoutMs: buildOptions.timeoutMs,
@@ -283,8 +355,9 @@ export function createApi(options: ApiOptions = {}) {
               timeoutMs: buildOptions.timeoutMs,
             }),
             buildFeedSignals(target, signals),
+            buildReleasesSignal(target, signals),
           ])
-          const growth = buildGrowthTimeline(timeline, site, sources, feeds)
+          const growth = buildGrowthTimeline(timeline, site, sources, feeds, releases)
           remember(sourceCache, key, JSON.stringify(growth), cacheSize)
           res.setHeader('x-cache', 'miss')
           send(res, 200, growth, { 'cache-control': 'public, max-age=300' })
@@ -371,14 +444,27 @@ export function createApi(options: ApiOptions = {}) {
         }
         try {
           const normalized = normaliseTarget(target)
-          const [feeds, jobs] = await Promise.all([
+          const [feeds, jobs, releases] = await Promise.all([
             buildFeedSignals(target, signals),
             buildJobsSignal(target, signals),
+            buildReleasesSignal(target, signals),
           ])
-          const report = { domain: normalized.hostname, checkedAt: new Date().toISOString(), feeds, jobs }
-          if (feeds.status !== 'unavailable' && jobs.status !== 'unavailable') remember(sourceCache, key, JSON.stringify(report), cacheSize)
+          const report = {
+            domain: normalized.hostname,
+            checkedAt: new Date().toISOString(),
+            feeds,
+            jobs,
+            releases,
+          }
+          const anyUnavailable =
+            feeds.status === 'unavailable' ||
+            jobs.status === 'unavailable' ||
+            releases.status === 'unavailable'
+          if (!anyUnavailable) remember(sourceCache, key, JSON.stringify(report), cacheSize)
           res.setHeader('x-cache', 'miss')
-          send(res, 200, report, { 'cache-control': feeds.status === 'unavailable' || jobs.status === 'unavailable' ? 'no-store' : 'public, max-age=300' })
+          send(res, 200, report, {
+            'cache-control': anyUnavailable ? 'no-store' : 'public, max-age=300',
+          })
         } catch (error) { handleError(res, error) }
         return
       }
@@ -524,7 +610,7 @@ export function createApi(options: ApiOptions = {}) {
     }
 
     send(res, 404, {
-      error: 'Unknown endpoint. Use /api/growth, /api/timeline, /api/site, /api/sitegraph, /api/sources, /api/signals, /api/live or /api/reports.',
+      error: 'Unknown endpoint. Use /api/growth, /api/timeline, /api/compare, /api/site, /api/sitegraph, /api/sources, /api/signals, /api/live or /api/reports.',
     })
   }
 }

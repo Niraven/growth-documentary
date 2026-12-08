@@ -1,11 +1,13 @@
 import type { Change, Timeline } from '../../shared/timeline'
 import { growthDocumentary } from '../../shared/documentary'
+import { PackagingDiffBlock } from '@/components/PackagingCard'
 import { SiteGrowth } from '@/components/SiteGrowth'
 
 const fieldLabel: Record<Change['field'], string> = {
   title: 'Page title',
   headline: 'Headline',
   price: 'Price strings',
+  packaging: 'Packaging & positioning',
   'first capture': 'Opening record',
 }
 
@@ -71,11 +73,17 @@ function Scene({
             )}
           </div>
         </div>
-        <div className="documentary-change">
-          <span className="documentary-before">{change.before || '—'}</span>
-          <span aria-hidden="true">→</span>
-          <span className="documentary-after">{change.after || '—'}</span>
-        </div>
+        {change.field === 'packaging' && change.packagingDiff && change.packagingDiff.length > 0 ? (
+          <div className="mt-2">
+            <PackagingDiffBlock items={change.packagingDiff} compact />
+          </div>
+        ) : (
+          <div className="documentary-change">
+            <span className="documentary-before">{change.before || '—'}</span>
+            <span aria-hidden="true">→</span>
+            <span className="documentary-after">{change.after || '—'}</span>
+          </div>
+        )}
       </div>
     </li>
   )

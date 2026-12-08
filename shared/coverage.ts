@@ -12,6 +12,7 @@ export type CoverageInput = {
   publicSignals: boolean
   /** Optional lanes added in later slices. */
   feeds?: boolean
+  releases?: boolean
   jobs?: boolean
   siteGraph?: boolean
   /** Number of readable page captures sampled in the page-history lane. */
@@ -32,6 +33,7 @@ export type CoverageAssessment = {
     siteMap: boolean
     publicSignals: boolean
     feeds: boolean
+    releases: boolean
     jobs: boolean
     siteGraph: boolean
     firstParty: boolean
@@ -52,6 +54,7 @@ export function assessCoverage(input: CoverageInput): CoverageAssessment {
     siteMap: input.siteMap,
     publicSignals: input.publicSignals,
     feeds: input.feeds ?? false,
+    releases: input.releases ?? false,
     jobs: input.jobs ?? false,
     siteGraph: input.siteGraph ?? false,
     firstParty: input.firstParty ?? false,
@@ -61,9 +64,13 @@ export function assessCoverage(input: CoverageInput): CoverageAssessment {
   const listed = input.listed ?? 0
   const openRoles = sources.jobs ? (input.openRoles ?? 0) : 0
 
-  const contextLanes = [sources.siteMap, sources.publicSignals, sources.feeds, sources.jobs].filter(
-    Boolean,
-  ).length
+  const contextLanes = [
+    sources.siteMap,
+    sources.publicSignals,
+    sources.feeds,
+    sources.releases,
+    sources.jobs,
+  ].filter(Boolean).length
   const sampleRatio = listed > 0 ? sampled / listed : 0
   const level: CoverageAssessment['level'] =
     sources.pageHistory && sampled >= 8 && sampleRatio >= 0.1 && contextLanes >= 2
@@ -85,6 +92,9 @@ export function assessCoverage(input: CoverageInput): CoverageAssessment {
     sources.feeds
       ? 'Feed entries are published by the site; a missing feed is unread, not a quiet period.'
       : 'No public feed was read; release cadence is unknown.',
+    sources.releases
+      ? 'Product velocity uses dated GitHub Releases or public changelog feeds; an unread repo or feed is not zero shipping.'
+      : 'No linked GitHub Releases or public changelog feed was read; product velocity is unread, not zero.',
     sources.jobs
       ? `The jobs lane is a current snapshot (${openRoles} open role${
           openRoles === 1 ? '' : 's'

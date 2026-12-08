@@ -4,6 +4,7 @@ import { ArrowUpRight, Loader2 } from 'lucide-react'
 import { toast } from 'sonner'
 import { Badge } from '@/components/ui/badge'
 import { GrowthBriefPanel } from '@/components/GrowthBrief'
+import { PackagingDiffBlock } from '@/components/PackagingCard'
 import { PriceDiff } from '@/components/PriceDiff'
 import {
   buildGrowthTimeline,
@@ -17,11 +18,12 @@ import { chapterize, missingMonths } from '../../shared/chapters'
 import { assessCoverage } from '../../shared/coverage'
 import type { Timeline } from '../../shared/timeline'
 
-type Filter = 'all' | 'page' | 'site' | 'launch' | 'release'
+type Filter = 'all' | 'page' | 'packaging' | 'site' | 'launch' | 'release'
 
 const filterLabel: Record<Filter, string> = {
   all: 'All signals',
   page: 'Page changes',
+  packaging: 'Packaging',
   site: 'Site expansion',
   launch: 'Public signals',
   release: 'Releases',
@@ -34,27 +36,37 @@ const typeLabel: Record<GrowthEvent['type'], string> = {
   release: 'Release',
 }
 
-const typeFilter: Record<GrowthEvent['type'], Filter> = {
-  'page change': 'page',
-  'site expansion': 'site',
-  'public signal': 'launch',
-  release: 'release',
+function matchesFilter(event: GrowthEvent, filter: Filter): boolean {
+  if (filter === 'all') return true
+  if (filter === 'packaging') return event.type === 'page change' && event.field === 'packaging'
+  if (filter === 'page') return event.type === 'page change'
+  if (filter === 'site') return event.type === 'site expansion'
+  if (filter === 'launch') return event.type === 'public signal'
+  if (filter === 'release') return event.type === 'release'
+  return true
 }
 
 function EventRow({ event }: { event: GrowthEvent }) {
+  const isPackaging = event.type === 'page change' && event.field === 'packaging'
+  const packagingDiff =
+    isPackaging && event.packagingDiff && event.packagingDiff.length > 0 ? (
+      <PackagingDiffBlock items={event.packagingDiff} />
+    ) : null
   const priceDiff =
     event.type === 'page change' && event.title === 'Price strings changed' && event.before && event.after ? (
       <PriceDiff before={event.before} after={event.after} />
     ) : null
   return (
-    <li className="grid gap-2 border-b border-border/70 py-4 last:border-0 sm:grid-cols-[112px_minmax(0,1fr)] sm:gap-5">
+    <li className="grid gap-2 border-b border-border/70 py-4 last:border-0 sm:grid-cols-[124px_minmax(0,1fr)] sm:gap-5">
       <div>
         <time className="font-mono text-[10.5px] uppercase tracking-[0.14em] text-muted-foreground">
           {event.label}
         </time>
-        <Badge variant="secondary" className="mt-2">
-          {typeLabel[event.type]}
-        </Badge>
+        <div className="mt-2 flex flex-wrap gap-1.5">
+          <Badge variant="secondary">{typeLabel[event.type]}</Badge>
+          {isPackaging && <Badge variant="outline">Packaging</Badge>}
+          {event.tag && <Badge variant="outline">{event.tag}</Badge>}
+        </div>
       </div>
       <div className="min-w-0">
         <div className="flex flex-wrap items-start justify-between gap-2">
@@ -69,7 +81,33 @@ function EventRow({ event }: { event: GrowthEvent }) {
             <ArrowUpRight className="size-3" />
           </a>
         </div>
-        {event.before !== undefined && event.after !== undefined ? (
+        {packagingDiff ? (
+          <div className="mt-2">
+            {packagingDiff}
+            <div className="flex flex-wrap gap-3 pt-1">
+              {event.beforeUrl && (
+                <a
+                  href={event.beforeUrl}
+                  target="_blank"
+                  rel="noreferrer"
+                  className="inline-flex min-h-11 items-center text-[11px] text-muted-foreground underline decoration-border underline-offset-4 hover:text-foreground"
+                >
+                  Before capture
+                </a>
+              )}
+              {event.afterUrl && (
+                <a
+                  href={event.afterUrl}
+                  target="_blank"
+                  rel="noreferrer"
+                  className="inline-flex min-h-11 items-center text-[11px] text-muted-foreground underline decoration-border underline-offset-4 hover:text-foreground"
+                >
+                  After capture
+                </a>
+              )}
+            </div>
+          </div>
+        ) : event.before !== undefined && event.after !== undefined ? (
           <div className="mt-2 space-y-1 text-[13px] leading-relaxed">
             {priceDiff ?? (
               <>
@@ -129,10 +167,12 @@ export function GrowthTimelineReport({
   report,
   actions,
   nav,
+  onGrowthChange,
 }: {
   report: Timeline
   actions?: ReactNode
   nav?: ReactNode
+  onGrowthChange?: (growth: GrowthTimeline) => void
 }) {
   const [growth, setGrowth] = useState<GrowthTimeline | null>(null)
   const [failed, setFailed] = useState(false)
@@ -152,23 +192,24 @@ export function GrowthTimelineReport({
           throw new Error('The growth timeline could not be read')
         }
         setGrowth(payload)
+        onGrowthChange?.(payload)
       } catch (error) {
         if ((error as Error)?.name !== 'AbortError') setFailed(true)
       }
     }
     void load()
     return () => controller.abort()
-  }, [report.domain, report.path])
+  }, [report.domain, report.path, onGrowthChange])
 
   const current = growth ?? buildGrowthTimeline(report)
-  const visible =
-    filter === 'all' ? current.events : current.events.filter((event) => typeFilter[event.type] === filter)
+  const visible = current.events.filter((event) => matchesFilter(event, filter))
   const chapters = chapterize(visible)
   const coverage = assessCoverage({
     pageHistory: current.sources.page,
     siteMap: current.sources.site,
     publicSignals: current.sources.publicSignals,
     feeds: current.sources.feeds,
+    releases: current.sources.releases,
     sampled: current.coverage.sampled,
     listed: current.coverage.listed,
   })
@@ -180,6 +221,7 @@ export function GrowthTimelineReport({
     setCopying(true)
     try {
       await navigator.clipboard.writeText(growthMarkdown(current))
+      toast.success('Timeline Markdown copied')
     } catch {
       toast.error('Could not copy the timeline')
     } finally {
@@ -202,7 +244,7 @@ export function GrowthTimelineReport({
       {actions}
       {nav}
 
-      <div className="mt-5 flex flex-wrap items-center gap-2" aria-label="Filter dated events">
+      <div id="growth-events" className="mt-5 flex flex-wrap items-center gap-2" aria-label="Filter dated events">
         {(Object.keys(filterLabel) as Filter[]).map((value) => (
           <button
             key={value}

@@ -11,6 +11,7 @@ import {
 } from '../../shared/compare'
 import { Badge } from '@/components/ui/badge'
 import { Card, CardContent } from '@/components/ui/card'
+import { PackagingDiffBlock } from '@/components/PackagingCard'
 
 function DiffSide({
   label,
@@ -282,6 +283,16 @@ export function CompareCaptures({ captures }: { captures: Capture[] }) {
                       </p>
                     </div>
                   )}
+                {comparison.packaging?.changed && comparison.packaging.items.length > 0 && (
+                  <div>
+                    <p className="font-mono text-[9.5px] uppercase tracking-[0.14em] text-muted-foreground">
+                      Packaging &amp; positioning
+                    </p>
+                    <div className="mt-1.5">
+                      <PackagingDiffBlock items={comparison.packaging.items} compact />
+                    </div>
+                  </div>
+                )}
               </div>
             )}
           </motion.div>

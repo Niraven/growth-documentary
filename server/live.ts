@@ -16,6 +16,7 @@ import { isIP } from 'node:net'
 import type { LiveCheck } from '../shared/timeline.js'
 import { TimelineError, USER_AGENT, type FetchLike } from './archive.js'
 import { normaliseTarget, readVisibleFields } from './core.js'
+import { extractPackaging } from './packaging.js'
 
 export type LookupRecord = { address: string; family: number }
 export type Lookup = (host: string) => Promise<LookupRecord[]>
@@ -418,7 +419,8 @@ export async function fetchLive(raw: string, options: LiveOptions = {}): Promise
       throw new TimelineError('That URL is not an HTML page', 415)
     }
 
-    const fields = readVisibleFields(await readCapped(response, maxBytes))
+    const html = await readCapped(response, maxBytes)
+    const fields = readVisibleFields(html)
     if (!fields.title && !fields.h1 && fields.prices.length === 0) {
       throw new TimelineError('That page had no readable title, headline or prices', 502)
     }
@@ -430,6 +432,7 @@ export async function fetchLive(raw: string, options: LiveOptions = {}): Promise
       finalUrl: finalUrl.href,
       ...fields,
       robots: 'allowed',
+      packaging: extractPackaging(html, finalUrl.href),
     }
   } catch (error) {
     if (error instanceof TimelineError) throw error

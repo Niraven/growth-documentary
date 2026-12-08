@@ -9,6 +9,7 @@ import { Badge } from '@/components/ui/badge'
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card'
 import { CoverageStrip } from '@/components/CoverageStrip'
 import { ChangeMatrix } from '@/components/ChangeMatrix'
+import { PackagingDiffBlock } from '@/components/PackagingCard'
 import { PriceDiff } from '@/components/PriceDiff'
 
 const PriceTrail = lazy(() =>
@@ -24,6 +25,7 @@ const fieldLabel: Record<LiveChange['field'], string> = {
   title: 'Page title',
   headline: 'Headline',
   price: 'Price string',
+  packaging: 'Packaging & positioning',
   'first capture': 'Baseline',
 }
 
@@ -90,7 +92,9 @@ function ChangeRow({ change }: { change: LiveChange }) {
         </p>
       ) : (
         <div className="mt-2 space-y-1 text-[13.5px] leading-relaxed">
-          {change.field === 'price' ? (
+          {change.field === 'packaging' && change.packagingDiff && change.packagingDiff.length > 0 ? (
+            <PackagingDiffBlock items={change.packagingDiff} />
+          ) : change.field === 'price' ? (
             <PriceDiff before={change.before} after={change.after} />
           ) : (
             <>
@@ -165,6 +169,7 @@ export function LiveReport({ data }: { data: LiveData }) {
             <option value="all">All fields</option>
             <option value="headline">Headline</option>
             <option value="price">Price strings</option>
+            <option value="packaging">Packaging &amp; positioning</option>
             <option value="title">Page title</option>
           </select>
         </label>

@@ -1,4 +1,5 @@
 import type { Capture, Change, Timeline } from './timeline.js'
+import { formatPackagingSummary } from './packaging.js'
 import { marketingBrief } from './brief.js'
 
 const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec']
@@ -7,6 +8,7 @@ const fieldLabel: Record<Change['field'], string> = {
   title: 'Page title',
   headline: 'Headline',
   price: 'Price strings',
+  packaging: 'Packaging & positioning',
   'first capture': 'Opening record',
 }
 
@@ -31,6 +33,7 @@ const captureValue = (capture: Capture, field: Change['field']): string => {
   if (field === 'title') return capture.title
   if (field === 'headline') return capture.h1
   if (field === 'price') return sortPrices(capture.prices).join(', ')
+  if (field === 'packaging') return capture.packaging ? formatPackagingSummary(capture.packaging) : ''
   return capture.title || capture.h1 || 'Page captured'
 }
 

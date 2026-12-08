@@ -6,9 +6,10 @@
  * into an event. That keeps the API, the UI and the exports on the same facts.
  */
 
-import type { SiteInfo, Timeline } from './timeline.js'
+import { isPackagingDiffItem, type PackagingDiffItem } from './packaging.js'
+import type { ChangeField, SiteInfo, Timeline } from './timeline.js'
 import type { SourcesReport } from './sources.js'
-import type { FeedSignal } from './signals.js'
+import type { FeedSignal, ReleasesSignal } from './signals.js'
 
 export type GrowthEventType = 'page change' | 'site expansion' | 'public signal' | 'release'
 export type GrowthEventSource =
@@ -16,7 +17,14 @@ export type GrowthEventSource =
   | 'Archived sitemap'
   | 'Hacker News'
   | 'Public feed'
-export type GrowthEvidence = 'dated capture' | 'self-reported' | 'public post' | 'published feed'
+  | 'GitHub Releases'
+  | 'Changelog feed'
+export type GrowthEvidence =
+  | 'dated capture'
+  | 'self-reported'
+  | 'public post'
+  | 'published feed'
+  | 'published release'
 
 export type GrowthEvent = {
   id: string
@@ -36,6 +44,12 @@ export type GrowthEvent = {
   after?: string
   beforeUrl?: string
   afterUrl?: string
+  /** Populated on `'page change'` events to distinguish packaging vs price vs headline vs title. */
+  field?: ChangeField
+  /** Structured verbatim DOM receipts when `field === 'packaging'`. */
+  packagingDiff?: PackagingDiffItem[]
+  /** Parsed tag or version string for release events (e.g. `v1.12.0`). */
+  tag?: string
 }
 
 export type GrowthTimeline = {
@@ -49,6 +63,7 @@ export type GrowthTimeline = {
     site: boolean
     publicSignals: boolean
     feeds: boolean
+    releases?: boolean
     ads: 'manual'
   }
   caveats: string[]
@@ -70,21 +85,27 @@ const dayLabel = (iso: string): string => {
 const dateOfTs = (ts: string): string =>
   `${ts.slice(0, 4)}-${ts.slice(4, 6)}-${ts.slice(6, 8)}`
 
-const pageTitle = (field: string): string => {
+const pageTitle = (field: ChangeField): string => {
   if (field === 'headline') return 'Headline changed'
   if (field === 'price') return 'Price strings changed'
+  if (field === 'packaging') return 'Packaging & positioning changed'
   return 'Page title changed'
 }
 
+const normalizeUrlKey = (url: string): string =>
+  url.trim().toLowerCase().replace(/\/+$/, '')
+
 /**
- * Build the merged, newest-first growth timeline. `site` and `sources` are
- * optional so the UI can paint page events immediately while public lanes load.
+ * Build the merged, newest-first growth timeline. `site`, `sources`, `feeds`,
+ * and `releases` are optional so the UI can paint page events immediately while
+ * public lanes load.
  */
 export function buildGrowthTimeline(
   report: Timeline,
   site: SiteInfo | null = null,
   sources: SourcesReport | null = null,
   feeds: FeedSignal | null = null,
+  releases: ReleasesSignal | null = null,
 ): GrowthTimeline {
   const events: GrowthEvent[] = []
 
@@ -93,7 +114,7 @@ export function buildGrowthTimeline(
     const date = dateOfTs(change.ts)
     const index = report.captures.findIndex((capture) => capture.ts === change.ts)
     const previous = index > 0 ? report.captures[index - 1] : null
-    events.push({
+    const event: GrowthEvent = {
       id: `page:${change.ts}:${change.field}:${change.after}`,
       date,
       label: change.label,
@@ -108,7 +129,12 @@ export function buildGrowthTimeline(
       after: change.after,
       beforeUrl: previous?.url,
       afterUrl: change.url,
-    })
+      field: change.field,
+    }
+    if (change.packagingDiff && change.packagingDiff.length > 0) {
+      event.packagingDiff = change.packagingDiff
+    }
+    events.push(event)
   }
 
   const siteEvents: GrowthEvent[] = []
@@ -160,11 +186,15 @@ export function buildGrowthTimeline(
   events.push(...launchEvents)
 
   const releaseEvents: GrowthEvent[] = []
+  const seenReleaseUrls = new Set<string>()
+  let feedReleaseCount = 0
   if (feeds?.status === 'read') {
     for (const entry of feeds.entries) {
       if (!entry.publishedAt) continue
       const date = entry.publishedAt.slice(0, 10)
       if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) continue
+      seenReleaseUrls.add(normalizeUrlKey(entry.url))
+      feedReleaseCount += 1
       releaseEvents.push({
         id: `release:${entry.url}:${date}`,
         date,
@@ -179,13 +209,43 @@ export function buildGrowthTimeline(
       })
     }
   }
+
+  let velocityReleaseCount = 0
+  if (releases?.status === 'read') {
+    for (const entry of releases.entries) {
+      if (!entry.publishedAt) continue
+      const date = entry.publishedAt.slice(0, 10)
+      if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) continue
+      const key = normalizeUrlKey(entry.url)
+      if (seenReleaseUrls.has(key)) continue
+      seenReleaseUrls.add(key)
+      velocityReleaseCount += 1
+      const event: GrowthEvent = {
+        id: `velocity:${entry.url}:${date}`,
+        date,
+        label: dayLabel(date),
+        type: 'release',
+        title: entry.title,
+        detail: entry.summary || `Published via ${entry.provider}.`,
+        source: entry.provider,
+        sourceUrl: entry.url,
+        evidence: entry.provider === 'GitHub Releases' ? 'published release' : 'published feed',
+        note:
+          entry.provider === 'GitHub Releases'
+            ? 'Published to the linked public GitHub Releases Atom feed; observed, not a claim of product impact.'
+            : 'Published by the site’s public changelog feed; the date is the feed entry’s published date.',
+      }
+      if (entry.tag) event.tag = entry.tag
+      releaseEvents.push(event)
+    }
+  }
   events.push(...releaseEvents)
 
   events.sort((a, b) => b.date.localeCompare(a.date) || b.id.localeCompare(a.id))
 
   const siteAdditions = site?.months.reduce((sum, month) => sum + month.added, 0) ?? 0
   const publicSignals = launchEvents.length
-  const releases = releaseEvents.length
+  const releaseCount = releaseEvents.length
   const pageChanges = events.length - siteEvents.length - launchEvents.length - releaseEvents.length
   const lists = `${report.coverage.sampled} of ${report.coverage.available}`
 
@@ -198,8 +258,11 @@ export function buildGrowthTimeline(
       ? `Hacker News shows ${publicSignals} of ${sources.mentions.total} matched stories. It counts submitted links, not every discussion.`
       : 'Hacker News is unread or empty. That is not proof of zero public signals.',
     feeds?.status === 'read'
-      ? `Public feed shows ${releases} dated release entr${releases === 1 ? 'y' : 'ies'}. A missing feed is unread, not a quiet period.`
+      ? `Public feed shows ${feedReleaseCount} dated release entr${feedReleaseCount === 1 ? 'y' : 'ies'}. A missing feed is unread, not a quiet period.`
       : 'No public release feed was read; release cadence is unknown.',
+    releases?.status === 'read'
+      ? `Product velocity read ${velocityReleaseCount} dated entr${velocityReleaseCount === 1 ? 'y' : 'ies'} from ${releases.provider ?? 'public releases'}. Unlinked repos or private changelogs are unread, not zero.`
+      : 'No linked GitHub Releases or public changelog feed was read; product velocity is unread, not zero.',
     'Ad libraries remain manual outbound lookups. No ad start date, spend or ROAS is in this timeline.',
     'No revenue, traffic, conversion, ROAS or causal claim is made anywhere in this report.',
   ]
@@ -218,12 +281,13 @@ export function buildGrowthTimeline(
       strategy: report.coverage.strategy,
     },
     events,
-    counts: { pageChanges, siteAdditions, publicSignals, releases },
+    counts: { pageChanges, siteAdditions, publicSignals, releases: releaseCount },
     sources: {
       page: report.changes.length > 0,
       site: Boolean(site?.sitemapUrl),
       publicSignals: sources?.mentions.status === 'read',
       feeds: feeds?.status === 'read',
+      releases: releases?.status === 'read',
       ads: 'manual',
     },
     caveats,
@@ -247,7 +311,7 @@ export function growthMarkdown(timeline: GrowthTimeline): string {
   ]
   const body = timeline.events.map(
     (event) =>
-      `- **${event.label} — ${event.title}** (${event.type}, ${event.source}; ${event.evidence})\n` +
+      `- **${event.label} — ${event.title}**${event.tag ? ` [${event.tag}]` : ''} (${event.type}, ${event.source}; ${event.evidence})\n` +
       `  ${event.detail}\n` +
       `  ${event.sourceUrl}` +
       (event.beforeUrl && event.beforeUrl !== event.sourceUrl
@@ -275,12 +339,22 @@ const SOURCES: ReadonlySet<string> = new Set([
   'Archived sitemap',
   'Hacker News',
   'Public feed',
+  'GitHub Releases',
+  'Changelog feed',
 ])
 const EVIDENCE: ReadonlySet<string> = new Set([
   'dated capture',
   'self-reported',
   'public post',
   'published feed',
+  'published release',
+])
+const CHANGE_FIELDS: ReadonlySet<string> = new Set<ChangeField>([
+  'title',
+  'headline',
+  'price',
+  'packaging',
+  'first capture',
 ])
 
 const isGrowthEvent = (value: unknown): value is GrowthEvent =>
@@ -301,7 +375,11 @@ const isGrowthEvent = (value: unknown): value is GrowthEvent =>
   (value.before === undefined || isString(value.before)) &&
   (value.after === undefined || isString(value.after)) &&
   (value.beforeUrl === undefined || isString(value.beforeUrl)) &&
-  (value.afterUrl === undefined || isString(value.afterUrl))
+  (value.afterUrl === undefined || isString(value.afterUrl)) &&
+  (value.field === undefined || (isString(value.field) && CHANGE_FIELDS.has(value.field))) &&
+  (value.packagingDiff === undefined ||
+    (Array.isArray(value.packagingDiff) && value.packagingDiff.every(isPackagingDiffItem))) &&
+  (value.tag === undefined || isString(value.tag))
 
 /** Boundary check for `GET /api/growth`. */
 export function isGrowthTimeline(value: unknown): value is GrowthTimeline {
@@ -328,6 +406,7 @@ export function isGrowthTimeline(value: unknown): value is GrowthTimeline {
     typeof value.sources.site === 'boolean' &&
     typeof value.sources.publicSignals === 'boolean' &&
     typeof value.sources.feeds === 'boolean' &&
+    (value.sources.releases === undefined || typeof value.sources.releases === 'boolean') &&
     value.sources.ads === 'manual' &&
     Array.isArray(value.caveats) &&
     value.caveats.every(isString) &&

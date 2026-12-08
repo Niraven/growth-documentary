@@ -2,14 +2,17 @@ import { useState } from 'react'
 import { ExternalLink, Loader2, RefreshCw, Radio } from 'lucide-react'
 import type { LiveCheck, Timeline } from '../../shared/timeline'
 import { compareSnapshot, isLiveCheck } from '../../shared/timeline'
+import { diffPackaging } from '../../shared/packaging'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Card, CardContent } from '@/components/ui/card'
+import { PackagingDiffBlock, PackagingSnapshotStrip } from '@/components/PackagingCard'
 
 const fieldWords: Record<string, string> = {
   title: 'page title',
   headline: 'headline',
   price: 'price',
+  packaging: 'packaging',
 }
 
 export function LivePanel({ report }: { report: Timeline }) {
@@ -19,6 +22,8 @@ export function LivePanel({ report }: { report: Timeline }) {
 
   const latest = report.captures[report.captures.length - 1]
   const differences = check && latest ? compareSnapshot(latest, check) : []
+  const livePackagingDiff =
+    check && latest ? diffPackaging(latest.packaging, check.packaging) : { changed: false, items: [] }
   const livePrices = check
     ? [...check.prices].sort((a, b) => {
         const value = (price: string) => Number(price.replace(/[^0-9.]/g, '')) || 0
@@ -104,6 +109,21 @@ export function LivePanel({ report }: { report: Timeline }) {
                 </div>
               ))}
             </div>
+
+            {check.packaging && (
+              <div className="mt-3">
+                <PackagingSnapshotStrip packaging={check.packaging} compact />
+              </div>
+            )}
+
+            {livePackagingDiff.changed && (
+              <div className="mt-3">
+                <p className="mb-1.5 font-mono text-[9.5px] uppercase tracking-[0.14em] text-muted-foreground">
+                  Packaging difference vs latest capture
+                </p>
+                <PackagingDiffBlock items={livePackagingDiff.items} compact />
+              </div>
+            )}
 
             <div className="mt-3 flex flex-wrap items-center gap-x-4 gap-y-2 text-[12px]">
               <Badge variant={differences.length > 0 ? 'good' : 'outline'}>

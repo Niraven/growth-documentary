@@ -1,14 +1,17 @@
-import { Suspense, lazy, useEffect, useState } from 'react'
+import { Suspense, lazy, useCallback, useEffect, useState } from 'react'
 import type { FormEvent } from 'react'
 import { Documentary } from '@/components/Documentary'
 import { GrowthTimelineReport } from '@/components/GrowthTimeline'
 import { OutcomesPanel } from '@/components/OutcomesPanel'
 import { SourceContextPanel } from '@/components/SourceContextPanel'
 import { Toaster, toast } from 'sonner'
-import { Bookmark } from 'lucide-react'
+import { Bookmark, GitCompareArrows, Loader2, Plus, X } from 'lucide-react'
 import { Button } from '@/components/ui/button'
+import { Card, CardContent } from '@/components/ui/card'
 import { GlyphBackground } from '@/components/ui/backgrounds-glyph'
 import { Separator } from '@/components/ui/separator'
+import { isCompareResponse, type CompareResponse } from '../shared/battle'
+import type { GrowthTimeline } from '../shared/growth'
 import {
   isErrorBody,
   isSavedListBody,
@@ -30,8 +33,12 @@ const CompareCaptures = lazy(() =>
 const ArchivePreview = lazy(() =>
   import('@/components/ArchivePreview').then((module) => ({ default: module.ArchivePreview })),
 )
+const CategoryBattleView = lazy(() =>
+  import('@/components/CategoryBattle').then((module) => ({ default: module.CategoryBattleView })),
+)
 
 type View = 'report' | 'saved' | 'system' | 'how'
+type Mode = 'single' | 'compare'
 
 export default function App() {
   const [view, setView] = useState<View>(() => {
@@ -75,9 +82,19 @@ export default function App() {
     else window.history.replaceState(null, '', window.location.pathname + window.location.search)
   }, [view, savedId])
 
+  const [mode, setMode] = useState<Mode>(() =>
+    new URLSearchParams(window.location.search).get('compare') ? 'compare' : 'single',
+  )
   const [domain, setDomain] = useState('basecamp.com/pricing')
+  const [compareInputs, setCompareInputs] = useState<string[]>([
+    'basecamp.com/pricing',
+    'linear.app/pricing',
+  ])
   const [live, setLive] = useState<LiveData | null>(null)
+  const [growth, setGrowth] = useState<GrowthTimeline | null>(null)
+  const [battle, setBattle] = useState<CompareResponse | null>(null)
   const [loading, setLoading] = useState(false)
+  const [battleLoading, setBattleLoading] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const [saving, setSaving] = useState(false)
   const [savedList, setSavedList] = useState<SavedSummary[]>([])
@@ -85,10 +102,19 @@ export default function App() {
   const [savedError, setSavedError] = useState<string | null>(null)
   const [section, setSection] = useState('growth')
 
+  const handleGrowthChange = useCallback((nextGrowth: GrowthTimeline) => {
+    setGrowth(nextGrowth)
+  }, [])
+
   const build = async (target: string) => {
+    setView('report')
+    setMode('single')
     setLoading(true)
+    setBattleLoading(false)
     setError(null)
     setLive(null)
+    setGrowth(null)
+    setBattle(null)
     setSavedId(null)
     setSavedAt(null)
     const controller = new AbortController()
@@ -104,6 +130,7 @@ export default function App() {
       if (!isTimeline(payload)) throw new Error('The server returned an unexpected report')
       setLive(payload)
       const share = new URLSearchParams(window.location.search)
+      share.delete('compare')
       share.set('url', target)
       window.history.replaceState(null, '', `${window.location.pathname}?${share.toString()}`)
       window.scrollTo(0, 0)
@@ -119,10 +146,80 @@ export default function App() {
     }
   }
 
+  const buildCompare = async (rawUrls: string[]) => {
+    const cleaned = rawUrls.map((item) => item.trim()).filter(Boolean)
+    if (cleaned.length < 2) {
+      setError('Enter 2 or 3 distinct public page URLs to compare.')
+      return
+    }
+    setView('report')
+    setMode('compare')
+    setBattleLoading(true)
+    setLoading(false)
+    setError(null)
+    setLive(null)
+    setGrowth(null)
+    setBattle(null)
+    setSavedId(null)
+    setSavedAt(null)
+    const controller = new AbortController()
+    const timer = window.setTimeout(() => controller.abort(), 150_000)
+    try {
+      const joined = cleaned.slice(0, 3).join(',')
+      const response = await fetch(`/api/compare?urls=${encodeURIComponent(joined)}`, {
+        signal: controller.signal,
+      })
+      const payload: unknown = await response.json()
+      if (!response.ok) {
+        throw new Error(isErrorBody(payload) ? payload.error : 'Could not compare those timelines')
+      }
+      if (!isCompareResponse(payload)) {
+        throw new Error('The server returned an unexpected comparison response')
+      }
+      setBattle(payload)
+      const share = new URLSearchParams(window.location.search)
+      share.delete('url')
+      share.set('compare', joined)
+      window.history.replaceState(null, '', `${window.location.pathname}?${share.toString()}`)
+      window.scrollTo(0, 0)
+    } catch (caught) {
+      if (caught instanceof DOMException && caught.name === 'AbortError') {
+        setError('That comparison took too long. The archive may be slow — try again in a minute.')
+      } else {
+        setError(caught instanceof Error ? caught.message : 'Could not compare those timelines')
+      }
+    } finally {
+      window.clearTimeout(timer)
+      setBattleLoading(false)
+    }
+  }
+
   const run = (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault()
     const target = domain.trim()
     if (target) void build(target)
+  }
+
+  const runCompare = (event: FormEvent<HTMLFormElement>) => {
+    event.preventDefault()
+    void buildCompare(compareInputs)
+  }
+
+  const startCompareWithRival = () => {
+    if (!live) return
+    const currentTarget = `${live.domain}${live.path}`
+    setCompareInputs([currentTarget, ''])
+    setMode('compare')
+    setLive(null)
+    setGrowth(null)
+    setBattle(null)
+    setError(null)
+    const share = new URLSearchParams(window.location.search)
+    share.delete('url')
+    share.delete('compare')
+    const query = share.toString()
+    window.history.replaceState(null, '', query ? `${window.location.pathname}?${query}` : window.location.pathname)
+    window.scrollTo(0, 0)
   }
 
   const refreshSaved = async () => {
@@ -147,6 +244,9 @@ export default function App() {
     setLoading(true)
     setError(null)
     setLive(null)
+    setGrowth(null)
+    setBattle(null)
+    setMode('single')
     try {
       const response = await fetch(`/api/reports/${encodeURIComponent(id)}`)
       const payload: unknown = await response.json()
@@ -226,6 +326,7 @@ export default function App() {
       }
       if (savedId === id) {
         setLive(null)
+        setGrowth(null)
         setSavedId(null)
         setSavedAt(null)
       }
@@ -266,7 +367,22 @@ export default function App() {
       return
     }
     if (hash === '#saved') return
-    const preset = new URLSearchParams(window.location.search).get('url')
+    const params = new URLSearchParams(window.location.search)
+    const compareParam = params.get('compare')
+    if (compareParam) {
+      const parsed = compareParam
+        .split(',')
+        .map((item) => item.trim())
+        .filter(Boolean)
+        .slice(0, 3)
+      if (parsed.length >= 2) {
+        setCompareInputs(parsed)
+        setMode('compare')
+        void buildCompare(parsed)
+        return
+      }
+    }
+    const preset = params.get('url')
     if (!preset) return
     setDomain(preset)
     void build(preset)
@@ -274,7 +390,7 @@ export default function App() {
   }, [])
 
   const targetForm = (
-    <form onSubmit={run} className="mt-6 max-w-xl">
+    <form onSubmit={run} className="mt-4 max-w-xl">
       <label
         htmlFor="domain"
         className="mb-1.5 block font-mono text-[10px] uppercase tracking-[0.16em] text-muted-foreground"
@@ -297,10 +413,128 @@ export default function App() {
         </Button>
       </div>
       <p className="mt-2 text-sm text-muted-foreground">
-        The page record, archived site footprint and public context. Usually 20–40 seconds.
+        The page record, packaging receipts, archived site footprint and public context. Usually
+        20–40 seconds.
       </p>
     </form>
   )
+
+  const compareForm = (
+    <form onSubmit={runCompare} className="mt-4 max-w-xl space-y-3">
+      <div className="space-y-2.5">
+        {compareInputs.map((value, index) => {
+          const slot = (['a', 'b', 'c'] as const)[index] ?? 'c'
+          const slotLabel = ['Competitor A', 'Competitor B', 'Competitor C'][index] ?? `Competitor ${index + 1}`
+          return (
+            <div key={slot} className="flex items-end gap-2">
+              <div className="min-w-0 flex-1">
+                <label
+                  htmlFor={`compare-url-${slot}`}
+                  className="mb-1 flex items-center gap-2 font-mono text-[10px] uppercase tracking-[0.16em] text-muted-foreground"
+                >
+                  <i className="battle-dot" data-slot={slot} aria-hidden="true" />
+                  {slotLabel}
+                </label>
+                <input
+                  id={`compare-url-${slot}`}
+                  name={`compare-${slot}`}
+                  value={value}
+                  onChange={(event) => {
+                    const next = [...compareInputs]
+                    next[index] = event.target.value
+                    setCompareInputs(next)
+                  }}
+                  placeholder={
+                    index === 0
+                      ? 'basecamp.com/pricing'
+                      : index === 1
+                        ? 'linear.app/pricing'
+                        : 'notion.so/pricing'
+                  }
+                  autoComplete="off"
+                  spellCheck={false}
+                  className="h-11 w-full rounded-xl border border-border bg-card px-3.5 text-sm shadow-xs outline-none placeholder:text-muted-foreground/70 focus-visible:ring-2 focus-visible:ring-ring/40"
+                />
+              </div>
+              {index === 2 && (
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="icon"
+                  aria-label="Remove third competitor"
+                  onClick={() => setCompareInputs((prev) => prev.slice(0, 2))}
+                >
+                  <X className="size-4" />
+                </Button>
+              )}
+            </div>
+          )
+        })}
+      </div>
+
+      <div className="flex flex-wrap items-center gap-2">
+        <Button
+          type="submit"
+          disabled={
+            battleLoading || compareInputs.filter((u) => u.trim().length > 0).length < 2
+          }
+        >
+          {battleLoading ? 'Comparing archives…' : 'Compare timelines'}
+        </Button>
+        {compareInputs.length < 3 && (
+          <Button
+            type="button"
+            variant="outline"
+            onClick={() => setCompareInputs((prev) => [...prev, ''])}
+          >
+            <Plus className="size-4" /> Add 3rd competitor
+          </Button>
+        )}
+      </div>
+
+      <p className="text-sm text-muted-foreground">
+        Side-by-side dated record with shared month rail and gap-caveated first-mover ledger.{' '}
+        <button
+          type="button"
+          className="font-medium text-foreground underline decoration-border underline-offset-4 hover:decoration-foreground"
+          onClick={() => {
+            const preset = ['basecamp.com/pricing', 'linear.app/pricing']
+            setCompareInputs(preset)
+            void buildCompare(preset)
+          }}
+        >
+          Compare Basecamp vs Linear
+        </button>
+      </p>
+    </form>
+  )
+
+  const modeToggle = (
+    <div className="mode-toggle" role="group" aria-label="Research mode">
+      <button
+        type="button"
+        aria-pressed={mode === 'single'}
+        onClick={() => {
+          setMode('single')
+          setError(null)
+        }}
+      >
+        Single company
+      </button>
+      <button
+        type="button"
+        aria-pressed={mode === 'compare'}
+        onClick={() => {
+          setMode('compare')
+          setError(null)
+        }}
+      >
+        Compare 2–3
+      </button>
+    </div>
+  )
+
+  const hasResult = Boolean(live || battle)
 
   return (
     <>
@@ -400,59 +634,134 @@ export default function App() {
         ) : (
           <main id="main" className="mx-auto max-w-6xl px-5 pb-20 md:px-8">
             {live ? (
-              <>
-                <div className="report-heading">
-                  <div>
-                    <span className="metadata">
-                      {savedAt ? 'Saved' : 'Live'} public growth timeline
-                    </span>
-                    <h1>
-                      {live.domain}
-                      <wbr />
-                      {live.path}
-                    </h1>
-                    <p>
-                      Checked {live.checkedAt.slice(0, 10)} UTC ·{' '}
-                      {savedAt ? 'frozen from the archive' : 'live archive read'}
-                    </p>
-                  </div>
+              <div className="report-heading">
+                <div>
+                  <span className="metadata">
+                    {savedAt ? 'Saved' : 'Live'} public growth timeline
+                  </span>
+                  <h1>
+                    {live.domain}
+                    <wbr />
+                    {live.path}
+                  </h1>
+                  <p>
+                    Checked {live.checkedAt.slice(0, 10)} UTC ·{' '}
+                    {savedAt ? 'frozen from the archive' : 'live archive read'}
+                  </p>
                 </div>
-              </>
-            ) : (
+                <Button variant="outline" size="sm" className="shrink-0" onClick={startCompareWithRival}>
+                  <GitCompareArrows /> Compare with rival
+                </Button>
+              </div>
+            ) : !battle ? (
               <GlyphBackground className="isolate h-auto [&_canvas]:opacity-20">
                 <section className="landing relative z-10">
                   <div>
                     <span className="metadata">Open-source growth tool</span>
                     <h1>Reconstruct a company’s public growth.</h1>
                     <p className="intro">
-                      Build a dated, sourced growth timeline: what changed on the offer page, when the
-                      site expanded, and when the company appeared in public discussion. Then read the
-                      same record as a short narrative.
+                      Build a dated, sourced growth timeline: what changed on the offer page,
+                      structured packaging shifts, when the site expanded, and public release
+                      velocity. Or compare 2–3 competitors side by side.
                     </p>
-                    {targetForm}
+                    <div className="mt-7">{modeToggle}</div>
+                    {mode === 'compare' ? compareForm : targetForm}
                   </div>
-                  {!loading && <EmptyState />}
+                  {!loading && !battleLoading && <EmptyState />}
                 </section>
               </GlyphBackground>
-            )}
+            ) : null}
+
             {loading && <LiveLoading domain={domain} />}
+            {battleLoading && (
+              <Card className="my-8" role="status" aria-live="polite">
+                <CardContent className="flex items-start gap-3 py-6">
+                  <Loader2 className="mt-0.5 size-4 animate-spin text-muted-foreground" />
+                  <div>
+                    <p className="text-[13px] font-medium">
+                      Comparing {compareInputs.map((u) => u.trim()).filter(Boolean).length} public
+                      timelines in parallel
+                    </p>
+                    <p className="mt-1 text-[12px] leading-relaxed text-muted-foreground">
+                      Reading Wayback captures, packaging receipts, sitemaps, and public release
+                      lanes for {compareInputs.map((u) => u.trim()).filter(Boolean).join(' vs ')}.
+                      Usually 25–50 seconds.
+                    </p>
+                  </div>
+                </CardContent>
+              </Card>
+            )}
+
             {error && (
               <div
                 role="alert"
                 className="mt-8 rounded-xl border border-destructive/30 bg-destructive/5 px-4 py-3 text-[13px] text-foreground"
               >
-                <span className="font-medium">Could not build that timeline.</span> {error}
+                <span className="font-medium">
+                  {mode === 'compare'
+                    ? 'Could not compare those timelines.'
+                    : 'Could not build that timeline.'}
+                </span>{' '}
+                {error}
               </div>
             )}
+
+            {battle && (
+              <>
+                <Suspense fallback={null}>
+                  <CategoryBattleView
+                    data={battle}
+                    onInspectSingle={(target) => {
+                      setDomain(target)
+                      void build(target)
+                    }}
+                  />
+                </Suspense>
+                <details className="target mt-6">
+                  <summary>Compare other URLs or research a single page</summary>
+                  <div className="mt-3">{modeToggle}</div>
+                  {mode === 'compare' ? compareForm : targetForm}
+                </details>
+              </>
+            )}
+
             {live && (
               <>
+                <nav className="report-nav" aria-label="Jump to a report section">
+                  <span className="report-nav-label">Jump to</span>
+                  {[
+                    ['Summary', 'growth'],
+                    ['Context', 'context'],
+                    ['Narrative', 'documentary'],
+                    ['Compare', 'compare'],
+                    ['Evidence', 'evidence'],
+                    ['Raw log', 'changes'],
+                  ].map(([label, target]) => (
+                    <button
+                      key={label}
+                      className={section === target ? 'is-active' : undefined}
+                      aria-current={section === target ? 'location' : undefined}
+                      onClick={() => {
+                        setSection(target)
+                        const el = document.getElementById(target)
+                        el?.focus({ preventScroll: true })
+                        el?.scrollIntoView()
+                      }}
+                    >
+                      {label}
+                    </button>
+                  ))}
+                </nav>
                 <GrowthTimelineReport
                   key={`${live.domain}${live.path}`}
                   report={live}
+                  onGrowthChange={handleGrowthChange}
                   actions={
                     <div className="mt-4">
                       <ReportActions
                         report={live}
+                        growth={growth}
+                        skin={skin}
                         savedId={savedId}
                         savedAt={savedAt}
                         saving={saving}
@@ -460,39 +769,20 @@ export default function App() {
                       />
                       <details className="target mt-3">
                         <summary>Research another URL</summary>
-                        {targetForm}
+                        <div className="mt-3">{modeToggle}</div>
+                        {mode === 'compare' ? compareForm : targetForm}
                       </details>
                     </div>
                   }
-                  nav={
-                    <nav className="report-nav" aria-label="Jump to a report section">
-                      <span className="report-nav-label">Jump to</span>
-                      {[
-                        ['Summary', 'growth'],
-                        ['Context', 'context'],
-                        ['Narrative', 'documentary'],
-                        ['Compare', 'compare'],
-                        ['Evidence', 'evidence'],
-                        ['Raw log', 'changes'],
-                      ].map(([label, target]) => (
-                        <button
-                          key={label}
-                          className={section === target ? 'is-active' : undefined}
-                          aria-current={section === target ? 'location' : undefined}
-                          onClick={() => {
-                            setSection(target)
-                            const el = document.getElementById(target)
-                            el?.focus({ preventScroll: true })
-                            el?.scrollIntoView()
-                          }}
-                        >
-                          {label}
-                        </button>
-                      ))}
-                    </nav>
-                  }
                 />
-                <SourceContextPanel domain={live.domain} path={live.path} />
+                <SourceContextPanel
+                  domain={live.domain}
+                  path={live.path}
+                  onSelectUrl={(nextUrl) => {
+                    setDomain(nextUrl)
+                    void build(nextUrl)
+                  }}
+                />
                 <Documentary report={live} />
                 <OutcomesPanel />
                 <div className="receipts-boundary">
@@ -526,7 +816,11 @@ export default function App() {
             <span>
               {live
                 ? `Sources: Internet Archive Wayback Machine · ${live.coverage.sampled} of ${live.coverage.available} captures of ${live.domain}${live.path}`
-                : 'Sources: Internet Archive Wayback Machine · live check is opt-in and never counted as a change'}
+                : battle
+                  ? `Sources: Internet Archive Wayback Machine · side-by-side public comparison of ${battle.targets.length} pages`
+                  : hasResult
+                    ? 'Sources: Internet Archive Wayback Machine'
+                    : 'Sources: Internet Archive Wayback Machine · live check is opt-in and never counted as a change'}
             </span>
             <div className="flex items-center gap-4">
               <button onClick={() => setView('saved')} className="hover:text-foreground">

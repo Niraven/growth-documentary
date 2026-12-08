@@ -8,6 +8,7 @@
  */
 
 import { monthlyPrices } from './compare.js'
+import type { PackagingDiffItem, PackagingSignals } from './packaging.js'
 import type { Capture, Timeline } from './timeline.js'
 import type { GrowthTimeline } from './growth.js'
 
@@ -21,6 +22,11 @@ export type GrowthBrief = {
   unsampled: number
   headline: { before: string; after: string; changed: boolean } | null
   price: { before: string; after: string; changed: boolean } | null
+  packaging: {
+    latest: PackagingSignals | null
+    shifts: number
+    latestDiff: PackagingDiffItem[]
+  }
   counts: {
     events: number
     pageChanges: number
@@ -33,6 +39,7 @@ export type GrowthBrief = {
     site: boolean
     publicSignals: boolean
     feeds: boolean
+    releases?: boolean
   }
 }
 
@@ -91,6 +98,13 @@ export function buildGrowthBrief(report: Timeline, growth: GrowthTimeline): Grow
   const sampled = report.coverage.sampled
   const percent = listed > 0 ? Math.round((sampled / listed) * 100) : 0
   const siteMonths = growth.events.filter((event) => event.type === 'site expansion').length
+  const packagingChanges = report.changes.filter((change) => change.field === 'packaging')
+  const newestPackagingChange = packagingChanges[packagingChanges.length - 1]
+  const packaging = {
+    latest: last?.packaging ?? null,
+    shifts: packagingChanges.length,
+    latestDiff: newestPackagingChange?.packagingDiff ?? [],
+  }
 
   return {
     from: monthLabel(report.coverage.from),
@@ -102,6 +116,7 @@ export function buildGrowthBrief(report: Timeline, growth: GrowthTimeline): Grow
     unsampled: Math.max(0, listed - sampled),
     headline,
     price,
+    packaging,
     counts: {
       events: growth.events.length,
       pageChanges: growth.counts.pageChanges,
@@ -114,6 +129,7 @@ export function buildGrowthBrief(report: Timeline, growth: GrowthTimeline): Grow
       site: growth.sources.site,
       publicSignals: growth.sources.publicSignals,
       feeds: growth.sources.feeds,
+      releases: growth.sources.releases ?? false,
     },
   }
 }

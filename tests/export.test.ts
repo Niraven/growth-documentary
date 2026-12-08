@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import type { Timeline } from '../shared/timeline'
-import { reportCsv, reportJson, reportSlug } from '../src/lib/export'
+import { battleSlug, reportCsv, reportJson, reportSlug } from '../src/lib/export'
 
 const report: Timeline = {
   domain: 'www.example.com',
@@ -69,5 +69,36 @@ describe('reportJson', () => {
 describe('reportSlug', () => {
   it('produces a filesystem-safe name', () => {
     expect(reportSlug(report)).toBe('example-com-pricing')
+  })
+})
+
+describe('battleSlug', () => {
+  it('produces a clean comparison filename from 2-3 targets', () => {
+    expect(battleSlug(['https://www.basecamp.com/pricing', 'linear.app/pricing'])).toBe(
+      'basecamp-com-pricing-vs-linear-app-pricing',
+    )
+    expect(battleSlug([])).toBe('category-battle')
+  })
+})
+
+describe('reportCsv packaging row', () => {
+  it('exports packaging changes with packaging field intact', () => {
+    const withPackaging: Timeline = {
+      ...report,
+      changes: [
+        ...report.changes,
+        {
+          ts: '20240201000000',
+          label: '1 Feb 2024',
+          field: 'packaging',
+          before: 'Tiers: Starter',
+          after: 'Tiers: Starter, Enterprise · Enterprise gate',
+          url: 'https://web.archive.org/web/20240201000000/example.com/pricing',
+        },
+      ],
+    }
+    const csv = reportCsv(withPackaging)
+    expect(csv).toContain('packaging')
+    expect(csv).toContain('Enterprise gate')
   })
 })

@@ -6,6 +6,7 @@
  * and where do the words differ?
  */
 
+import { diffPackaging, type PackagingDiff } from './packaging.js'
 import type { Capture, ChangeField } from './timeline.js'
 
 export type DiffPart = { text: string; kind: 'same' | 'removed' | 'added' }
@@ -144,6 +145,7 @@ export type CaptureComparison = {
   titleChanged: boolean
   headlineChanged: boolean
   price: PriceDelta
+  packaging?: PackagingDiff
   changed: boolean
 }
 
@@ -153,11 +155,13 @@ export function compareCaptures(before: Capture, after: Capture): CaptureCompari
   const headlineChanged = Boolean(before.h1 && after.h1 && before.h1 !== after.h1)
   const price = priceDelta(before.prices, after.prices)
   const priceChanged = price.comparable && (price.added.length > 0 || price.removed.length > 0)
+  const packaging = diffPackaging(before.packaging, after.packaging)
 
   const fields: ChangeField[] = []
   if (titleChanged) fields.push('title')
   if (headlineChanged) fields.push('headline')
   if (priceChanged) fields.push('price')
+  if (packaging.changed) fields.push('packaging')
 
   return {
     before,
@@ -166,6 +170,7 @@ export function compareCaptures(before: Capture, after: Capture): CaptureCompari
     titleChanged,
     headlineChanged,
     price,
+    packaging,
     changed: fields.length > 0,
   }
 }

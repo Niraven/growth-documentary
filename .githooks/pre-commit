@@ -1,0 +1,56 @@
+#!/bin/sh
+# Deterministic pre-commit gate for Growth Documentary.
+# Secret scan + fast lint/tests on staged code. No network, no push.
+set -eu
+
+ROOT=$(git rev-parse --show-toplevel)
+cd "$ROOT"
+
+staged=$(git diff --cached --name-only --diff-filter=ACM)
+[ -z "$staged" ] && exit 0
+
+fail() {
+  printf '\npre-commit: %s\n' "$1" >&2
+  exit 1
+}
+
+# 1. Never commit local-only or credential-shaped files.
+OLDIFS=$IFS
+IFS='
+'
+for file in $staged; do
+  case "$file" in
+    .env|.env.local|.env.*)
+      [ "$file" = ".env.example" ] || fail "refusing to commit environment file: $file"
+      ;;
+    *.pem|*.key|id_rsa|id_ed25519|data/reports.json)
+      fail "refusing to commit sensitive or local-only file: $file"
+      ;;
+  esac
+done
+
+# 2. Scan only added lines for high-confidence credential patterns.
+added=$(git diff --cached -U0 --diff-filter=ACM | awk '/^\+\+\+/{next} /^\+/{print}')
+if [ -n "$added" ]; then
+  if printf '%s\n' "$added" | grep -Eq -- '-----BEGIN (RSA |EC |OPENSSH |DSA |PGP )?PRIVATE KEY-----|AKIA[0-9A-Z]{16}|ASIA[0-9A-Z]{16}|gh[pousr]_[A-Za-z0-9]{36,}|github_pat_[A-Za-z0-9_]{20,}|xox[abprs]-[A-Za-z0-9-]{10,}|sk-[A-Za-z0-9]{24,}|AIza[0-9A-Za-z_-]{35}|(aws_secret_access_key|secret_access_key)[[:space:]]*[:=][[:space:]]*[A-Za-z0-9/+=]{40}'; then
+    fail "staged diff contains what looks like a secret. Remove it or read it from an environment variable."
+  fi
+fi
+
+# 3. Run lint and tests when code changed; docs-only commits skip the toolchain.
+code_staged=0
+for file in $staged; do
+  case "$file" in
+    *.ts|*.tsx|*.js|*.mjs|*.cjs|*.json|*.css) code_staged=1 ;;
+  esac
+done
+IFS=$OLDIFS
+
+if [ "$code_staged" -eq 1 ]; then
+  command -v pnpm >/dev/null 2>&1 || fail "pnpm not found. Install Node 22.12+ and pnpm."
+  [ -d node_modules ] || fail "node_modules is missing. Run: pnpm install"
+  pnpm lint || fail "pnpm lint failed."
+  pnpm test || fail "pnpm test failed."
+fi
+
+printf 'pre-commit: ok\n'

@@ -2,13 +2,15 @@ import { readFileSync } from 'node:fs'
 import puppeteer from 'puppeteer-core'
 
 const url = process.argv[2] ?? 'http://127.0.0.1:5191/?skin=day'
+const executablePath =
+  process.env.PUPPETEER_EXECUTABLE_PATH ?? process.env.CHROME_PATH ?? '/usr/bin/chromium'
 const axeSource = readFileSync(
   new URL('../node_modules/axe-core/axe.min.js', import.meta.url),
   'utf8',
 )
 
 const browser = await puppeteer.launch({
-  executablePath: '/usr/bin/chromium',
+  executablePath,
   headless: true,
   args: ['--no-sandbox', '--disable-gpu'],
   defaultViewport: { width: 1280, height: 1000 },
